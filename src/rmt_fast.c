@@ -394,14 +394,14 @@ esp_err_t rmt_fast_set_bitrate(uint32_t bitrate) {
     return ESP_OK;
 }
 
-esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
+esp_err_t rmt_fast_send_frame(bool sof_enable, const uint8_t *data, size_t data_len) {
     if (data_len > MAX_FRAME_BYTES) {
         return ESP_FAIL;
     }
 
     fast_tx_item_t item;
     memset(&item, 0, sizeof(fast_tx_item_t));
-    item.sof_enable = true;
+    item.sof_enable = sof_enable;
     memcpy(&item.data[0], data, data_len);
 
     rmt_transmit_config_t tx_cfg = {
@@ -420,8 +420,8 @@ esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
 
     if (xSemaphoreTake(g_drv.rx_done_sem, pdMS_TO_TICKS(100)) == pdTRUE) {
         (void)rmt_tx_wait_all_done(g_drv.tx_channel, 100);
-        ESP_LOGI(TAG, "Loopback RX decoded %u bytes:", (unsigned)g_drv.rx_len);
-        ESP_LOG_BUFFER_HEX_LEVEL(TAG, g_drv.rx_buffer, g_drv.rx_len, ESP_LOG_INFO);
+        ESP_LOGD(TAG, "Loopback RX decoded %u bytes:", (unsigned)g_drv.rx_len);
+        ESP_LOG_BUFFER_HEX_LEVEL(TAG, g_drv.rx_buffer, g_drv.rx_len, ESP_LOG_DEBUG);
         if (g_drv.rx_len < data_len) {
             ESP_LOGE(TAG, "Loopback short read: expected %u, got %u", (unsigned)data_len, (unsigned)g_drv.rx_len);
             return ESP_FAIL;
@@ -437,6 +437,10 @@ esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
     }
 
     return ESP_OK;
+}
+
+esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
+    return rmt_fast_send_frame(true, data, data_len);
 }
 
 size_t rmt_fast_receive_message(size_t expected_len, uint8_t *out) {
