@@ -63,6 +63,7 @@ typedef struct {
     uint32_t t_low_0;         /**< number of clock ticks for a 0 bit low period */
     uint32_t t_high_0;        /**< number of clock ticks for a 0 bit high period */
     uint32_t t_inter_byte;    /**< number of clock ticks for the inter byte time */
+    uint32_t threshold;       /**< decision threshold in ticks between 1 and 0 low pulse */
     uint32_t rx_min_ns;       /**< minimum pulse time in ns for RX filter */
     uint32_t rx_max_ns;       /**< maximum pulse time in ns for RX idle threshold */
 } rmt_fast_timings_t;         /**< RMT FAST bit timings structure type */
@@ -90,6 +91,7 @@ typedef struct {
     SemaphoreHandle_t rx_done_sem;
     QueueHandle_t rx_queue;
 
+    bool expect_sof;
     uint8_t rx_buffer[MAX_FRAME_BYTES];
     size_t rx_len;
 } rmt_fast_driver_t;          /**< RMT FAST driver state structure type */
@@ -143,14 +145,19 @@ static bool rmt_fast_rx_done_callback(rmt_channel_handle_t channel,
 
 static void compute_timings(rmt_fast_timings_t *timings, uint32_t bitrate) {
     uint32_t ticks = rmt_resolution_hz / bitrate;
+    if (timings->t_bit_ticks != ticks) {
+        timings->threshold = (ticks * 2u) / 3u;
+    }
     timings->t_bit_ticks = ticks;
     timings->t_low_1  = ticks / 3;
     timings->t_high_1 = ticks - timings->t_low_1;
     timings->t_low_0  = (ticks * 2) / 3;
     timings->t_high_0 = ticks - timings->t_low_0;
-    timings->t_inter_byte = ticks;
-    timings->rx_min_ns = 1000u;
-    timings->rx_max_ns = (3000000000ULL) / bitrate;
+    /* Minimum 20 us (400 ticks @ 20 MHz) inter-byte space, matching PRU master */
+    timings->t_inter_byte = (ticks > 400u) ? ticks : 400u;
+    timings->rx_min_ns = 100u;
+    uint32_t inter_byte_ns = (timings->t_inter_byte * 1000u) / 20u;
+    timings->rx_max_ns = (uint32_t)((2000000000ULL / bitrate) + inter_byte_ns + 15000u);
 }
 
 static inline rmt_symbol_word_t make_symbol(uint32_t low, uint32_t high) {
@@ -187,7 +194,8 @@ static size_t IRAM_ATTR rmt_fast_encode_cb(const void *data,
 
         if (sof_enable) {
             if (pos == 0u) {
-                symbols[encoded++] = make_symbol(d->timings.t_bit_ticks * 2u, d->timings.t_bit_ticks);
+                symbols[encoded++] = make_symbol(d->timings.t_bit_ticks * 2u,
+                                                 d->timings.t_bit_ticks + d->timings.t_inter_byte);
                 continue;
             }
             pos -= 1u;
@@ -216,7 +224,7 @@ static size_t IRAM_ATTR rmt_fast_encode_cb(const void *data,
 }
 
 static size_t rmt_fast_decode_symbols(const rmt_symbol_word_t *symbols, size_t count, rmt_fast_driver_t *driver_state) {
-    uint32_t threshold = (driver_state->timings.t_bit_ticks * 2u) / 3u;
+    uint32_t threshold = driver_state->timings.threshold;
     uint8_t current = 0u;
     uint8_t bit_pos = 0u;
     size_t byte_idx = 0;
@@ -224,16 +232,26 @@ static size_t rmt_fast_decode_symbols(const rmt_symbol_word_t *symbols, size_t c
     for (size_t i = 0; i < count; i++) {
         uint32_t low = symbols[i].duration0;
 
-        if (low > driver_state->timings.t_bit_ticks * 1.5) {
+        if ((i == 0u) && driver_state->expect_sof && (low > (driver_state->timings.t_bit_ticks * 3u) / 2u)) {
             if (((i + 1u) < count) && ((symbols[i + 1u].duration0 + symbols[i + 1u].duration1) > 0u)) {
-                uint32_t t_bit = symbols[i + 1u].duration0 + symbols[i + 1u].duration1;
+                uint32_t t_bit = driver_state->timings.t_bit_ticks;
                 uint32_t skew = (low > (2u * t_bit)) ? (low - (2u * t_bit)) : 0u;
-                threshold = (t_bit / 2u) + skew;
+                if (skew < (t_bit / 2u)) {
+                    threshold = (t_bit / 2u) + skew;
+                    driver_state->timings.threshold = threshold;
+                }
             }
             current = 0u;
             bit_pos = 0u;
             byte_idx = 0;
             continue;
+        }
+
+        /* Handle merged consecutive '0' bits if RC rise time prevented crossing V_IH before next bit */
+        uint32_t merge_limit = driver_state->timings.t_bit_ticks + (threshold / 2u);
+        while ((low >= merge_limit) && (bit_pos < 7u)) {
+            bit_pos++;
+            low -= driver_state->timings.t_bit_ticks;
         }
 
         bool bit = (low < threshold);
@@ -394,15 +412,19 @@ esp_err_t rmt_fast_set_bitrate(uint32_t bitrate) {
     return ESP_OK;
 }
 
-esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
+esp_err_t rmt_fast_send_frame(bool sof_enable, const uint8_t *data, size_t data_len) {
     if (data_len > MAX_FRAME_BYTES) {
         return ESP_FAIL;
     }
 
     fast_tx_item_t item;
     memset(&item, 0, sizeof(fast_tx_item_t));
-    item.sof_enable = true;
+    item.sof_enable = sof_enable;
     memcpy(&item.data[0], data, data_len);
+
+    g_drv.expect_sof = sof_enable;
+    g_drv.rx_len = 0u;
+    (void)xSemaphoreTake(g_drv.rx_done_sem, 0);
 
     rmt_transmit_config_t tx_cfg = {
         .loop_count = 0,
@@ -420,8 +442,8 @@ esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
 
     if (xSemaphoreTake(g_drv.rx_done_sem, pdMS_TO_TICKS(100)) == pdTRUE) {
         (void)rmt_tx_wait_all_done(g_drv.tx_channel, 100);
-        ESP_LOGI(TAG, "Loopback RX decoded %u bytes:", (unsigned)g_drv.rx_len);
-        ESP_LOG_BUFFER_HEX_LEVEL(TAG, g_drv.rx_buffer, g_drv.rx_len, ESP_LOG_INFO);
+        ESP_LOGD(TAG, "Loopback RX decoded %u bytes:", (unsigned)g_drv.rx_len);
+        ESP_LOG_BUFFER_HEX_LEVEL(TAG, g_drv.rx_buffer, g_drv.rx_len, ESP_LOG_DEBUG);
         if (g_drv.rx_len < data_len) {
             ESP_LOGE(TAG, "Loopback short read: expected %u, got %u", (unsigned)data_len, (unsigned)g_drv.rx_len);
             return ESP_FAIL;
@@ -439,6 +461,10 @@ esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
     return ESP_OK;
 }
 
+esp_err_t rmt_fast_send_message(uint8_t *data, size_t data_len) {
+    return rmt_fast_send_frame(true, data, data_len);
+}
+
 size_t rmt_fast_receive_message(size_t expected_len, uint8_t *out) {
     if (expected_len > MAX_FRAME_BYTES) {
         return ESP_FAIL;
@@ -447,6 +473,10 @@ size_t rmt_fast_receive_message(size_t expected_len, uint8_t *out) {
     fast_tx_item_t item;
     memset(&item, 0xffu, sizeof(fast_tx_item_t));
     item.sof_enable = false;
+
+    g_drv.expect_sof = false;
+    g_drv.rx_len = 0u;
+    (void)xSemaphoreTake(g_drv.rx_done_sem, 0);
 
     rmt_transmit_config_t tx_cfg = {
         .loop_count = 0,
