@@ -159,6 +159,7 @@ static fast_err_t fast_get_raw_first(uint8_t *data, size_t *data_len, uint32_t b
     uint8_t frame[16] = {0};
     size_t n = rmt_fast_receive_message(1u, &frame[0]);
     if (n != 1u) {
+        ESP_LOGE(TAG, "S2M PCI receive timeout (got %u bytes)", (unsigned)n);
         return FAST_FAIL_RX_TIMEOUT;
     }
 
@@ -166,21 +167,27 @@ static fast_err_t fast_get_raw_first(uint8_t *data, size_t *data_len, uint32_t b
     if ((frame[0] & 0x70u) == 0x00u) {
         rem_len = (size_t)(frame[0] & 0x0Fu);
         if ((rem_len < 2u) || (rem_len > (size_t)sf_max_len)) {
+            ESP_LOGE(TAG, "S2M invalid SF PCI: 0x%02x", frame[0]);
             return FAST_FAIL_TL_INV_PCI;
         }
     } else if ((frame[0] & 0xF0u) == 0x10u) {
         rem_len = (size_t)ff_max_len;
     } else {
+        ESP_LOGE(TAG, "S2M invalid PCI: 0x%02x", frame[0]);
         return FAST_FAIL_TL_INV_PCI;
     }
 
     n = rmt_fast_receive_message(rem_len, &frame[1]);
     if (n != rem_len) {
+        ESP_LOGE(TAG, "S2M payload receive timeout: expected %u, got %u (PCI=0x%02x)",
+                 (unsigned)rem_len, (unsigned)n, frame[0]);
         return FAST_FAIL_RX_TIMEOUT;
     }
 
     uint8_t expected_crc = fast_calc_checksum(frame, rem_len);
     if (frame[rem_len] != expected_crc) {
+        ESP_LOGE(TAG, "S2M CRC mismatch: expected 0x%02x, got 0x%02x (PCI=0x%02x)",
+                 expected_crc, frame[rem_len], frame[0]);
         return FAST_FAIL_CHECKSUM;
     }
 
@@ -298,6 +305,8 @@ fast_err_t fast_ld_receive_message(uint8_t **data,
 
     *data = NULL;
     *data_length = 0u;
+
+    fast_delay_us(150u);
 
     uint8_t ff_data[16] = {0};
     size_t ff_len = 0u;
