@@ -31,6 +31,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 
+#include "driver/gpio.h"
 #include "driver/rmt_tx.h"
 #include "driver/rmt_rx.h"
 #include "driver/rmt_encoder.h"
@@ -286,9 +287,9 @@ static bool rmt_fast_rx_done_callback(rmt_channel_handle_t channel,
 }
 
 
-esp_err_t rmt_fast_init(gpio_num_t tx_gpio, gpio_num_t rx_gpio) {
-    g_drv.tx_gpio = tx_gpio;
-    g_drv.rx_gpio = rx_gpio;
+esp_err_t rmt_fast_init(void) {
+    g_drv.tx_gpio = (gpio_num_t)CONFIG_FAST_PHY_TX;
+    g_drv.rx_gpio = (gpio_num_t)CONFIG_FAST_PHY_RX;
 
     compute_timings(&g_drv.timings, 115000u);
 
@@ -399,6 +400,15 @@ esp_err_t rmt_fast_disable(void) {
         (void)rmt_disable(g_drv.tx_channel);
         (void)rmt_del_channel(g_drv.tx_channel);
         g_drv.tx_channel = NULL;
+    }
+
+    if ((g_drv.tx_gpio != GPIO_NUM_NC) && (g_drv.tx_gpio < GPIO_NUM_MAX)) {
+#if (CONFIG_FAST_PHY_TX_INVERT)
+        (void)gpio_set_level(g_drv.tx_gpio, 1u);
+#else
+        (void)gpio_set_level(g_drv.tx_gpio, 0u);
+#endif
+        (void)gpio_set_direction(g_drv.tx_gpio, GPIO_MODE_OUTPUT);
     }
 
     return ESP_OK;

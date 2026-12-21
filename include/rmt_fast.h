@@ -30,7 +30,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "driver/gpio.h"
+#include "esp_err.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,11 +38,9 @@ extern "C" {
 
 /** Initialize the RMT FAST module.
  *
- * @param[in]  tx_gpio  gpio pin for the transmitter.
- * @param[in]  rx_gpio  gpio pin for the receiver.
  * @returns  error code representing the result of the action.
  */
-esp_err_t rmt_fast_init(gpio_num_t tx_gpio, gpio_num_t rx_gpio);
+esp_err_t rmt_fast_init(void);
 
 /** De-initialize the RMT FAST module.
  *
