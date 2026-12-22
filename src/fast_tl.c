@@ -40,7 +40,7 @@
 
 static const char *TAG = "fast-tl";
 
-#define FAST_TL_MAX_DATA_LENGTH 4095u
+#define FAST_TL_MAX_DATA_LENGTH 4094u
 
 #define FASTBTL_PCI_SF 0x00u
 #define FASTBTL_PCI_FF 0x10u
@@ -123,9 +123,15 @@ static void fast_delay_us(uint32_t delay_us) {
     if (delay_us == 0u) {
         return;
     }
-    if (delay_us >= 10000u) {
-        vTaskDelay(pdMS_TO_TICKS(delay_us / 1000u));
-    } else {
+    uint32_t tick_ms = 1000u / CONFIG_FREERTOS_HZ;
+    if ((tick_ms > 0u) && (delay_us >= (tick_ms * 2000u))) {
+        uint32_t ticks = (delay_us / (tick_ms * 1000u)) - 1u;
+        if (ticks > 0u) {
+            vTaskDelay(ticks);
+            delay_us -= ticks * tick_ms * 1000u;
+        }
+    }
+    if (delay_us > 0u) {
         esp_rom_delay_us(delay_us);
     }
 }
@@ -328,8 +334,14 @@ fast_err_t fast_ld_receive_message(uint8_t **data,
     }
 
     if ((ff_data[ff_pci] & 0xF0u) == 0x10u) {
-        size_t len = (((size_t)(ff_data[ff_pci] & 0x0Fu)) << 8) + (size_t)ff_data[ff_ext_pci] - 1u;
-        if ((len == 0u) || (len > FAST_TL_MAX_DATA_LENGTH)) {
+        size_t ff_payload_cap = (size_t)(ff_max_len - ff_data_0);
+        size_t cf_payload_cap = (size_t)(cf_max_len - cf_data_0);
+        size_t raw_len = (((size_t)(ff_data[ff_pci] & 0x0Fu)) << 8) + (size_t)ff_data[ff_ext_pci];
+        if (raw_len <= ff_payload_cap) {
+            return FAST_FAIL_TL_INV_DATALEN;
+        }
+        size_t len = raw_len - 1u;
+        if ((len < ff_payload_cap) || (len > FAST_TL_MAX_DATA_LENGTH)) {
             return FAST_FAIL_TL_INV_DATALEN;
         }
 
@@ -338,8 +350,6 @@ fast_err_t fast_ld_receive_message(uint8_t **data,
             return FAST_FAIL_INTERNAL;
         }
 
-        size_t ff_payload_cap = (size_t)(ff_max_len - ff_data_0);
-        size_t cf_payload_cap = (size_t)(cf_max_len - cf_data_0);
         memcpy(payload, &ff_data[ff_data_0], ff_payload_cap);
 
         size_t data_byte_nr = ff_payload_cap;
@@ -354,6 +364,16 @@ fast_err_t fast_ld_receive_message(uint8_t **data,
             if (stat != FAST_OK) {
                 free(payload);
                 return stat;
+            }
+
+            uint8_t pci_type = cf_data[cf_pci] & 0xF0u;
+            uint8_t pci_cnt = cf_data[cf_pci] & 0x0Fu;
+            uint8_t expected_cnt = (uint8_t)((i + 1u) & 0x0Fu);
+            bool valid_type = (pci_type == FASTBTL_PCI_CF) ||
+                              ((i == (frames_to_recv - 1u)) && (pci_type == FASTBTL_PCI_LF));
+            if ((!valid_type) || (pci_cnt != expected_cnt)) {
+                free(payload);
+                return FAST_FAIL_TL_INV_PCI;
             }
 
             for (size_t z = 0u; z < cf_payload_cap; z++) {

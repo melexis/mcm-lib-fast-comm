@@ -38,7 +38,7 @@ extern "C" {
 
 /** Send a master request message to a slave on the FAST bus
  *
- * @param[in]  data  data to be transferred (1..4095 bytes).
+ * @param[in]  data  data to be transferred (1..4094 bytes).
  * @param[in]  data_length  number of bytes to send.
  * @param[in]  baudrate  baudrate to be used for this communication [bps].
  * @param[in]  inter_frame  inter-frame time for segmented messages [us].
