@@ -31,6 +31,7 @@
 
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -123,16 +124,17 @@ static void fast_delay_us(uint32_t delay_us) {
     if (delay_us == 0u) {
         return;
     }
-    uint32_t tick_ms = 1000u / CONFIG_FREERTOS_HZ;
-    if ((tick_ms > 0u) && (delay_us >= (tick_ms * 2000u))) {
-        uint32_t ticks = (delay_us / (tick_ms * 1000u)) - 1u;
+    int64_t deadline = esp_timer_get_time() + (int64_t)delay_us;
+    uint32_t tick_us = 1000000u / CONFIG_FREERTOS_HZ;
+    if ((tick_us > 0u) && (delay_us >= (tick_us * 2u))) {
+        TickType_t ticks = (TickType_t)((delay_us / tick_us) - 1u);
         if (ticks > 0u) {
             vTaskDelay(ticks);
-            delay_us -= ticks * tick_ms * 1000u;
         }
     }
-    if (delay_us > 0u) {
-        esp_rom_delay_us(delay_us);
+    int64_t remaining = deadline - esp_timer_get_time();
+    if (remaining > 0) {
+        esp_rom_delay_us((uint32_t)remaining);
     }
 }
 

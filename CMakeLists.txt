@@ -6,4 +6,5 @@ idf_component_register(
     PRIV_INCLUDE_DIRS "src"
     REQUIRES driver
              esp_driver_rmt
+             esp_timer
 )
