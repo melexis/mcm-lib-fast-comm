@@ -26,10 +26,11 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
 
-#include "driver/gpio.h"
+#include "esp_err.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,11 +38,9 @@ extern "C" {
 
 /** Initialize the RMT FAST module.
  *
- * @param[in]  tx_gpio  gpio pin for the transmitter.
- * @param[in]  rx_gpio  gpio pin for the receiver.
  * @returns  error code representing the result of the action.
  */
-esp_err_t rmt_fast_init(gpio_num_t tx_gpio, gpio_num_t rx_gpio);
+esp_err_t rmt_fast_init(void);
 
 /** De-initialize the RMT FAST module.
  *
@@ -67,6 +66,15 @@ esp_err_t rmt_fast_disable(void);
  * @returns  error code representing the result of the action.
  */
 esp_err_t rmt_fast_set_bitrate(uint32_t bitrate);
+
+/** Send a FAST frame with optional Start-Of-Frame (SOF) pulse.
+ *
+ * @param[in]  sof_enable  whether to prepend a Start-Of-Frame pulse.
+ * @param[in]  data  bytes to transmit.
+ * @param[in]  len  number of bytes to transmit.
+ * @returns  error code representing the result of the action.
+ */
+esp_err_t rmt_fast_send_frame(bool sof_enable, const uint8_t *data, size_t len);
 
 esp_err_t rmt_fast_send_message(uint8_t *data, size_t len);
 
